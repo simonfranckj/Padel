@@ -305,10 +305,13 @@ function computeAll(matches) {
   [...PLAYERS,'Random'].forEach(p => elo[p]=1000);
   PLAYERS.forEach(p => stats[p]={elo:1000,wins:0,losses:0,sets:0,setsA:0,pts:0,ptsA:0,mvp:0,games:0,partners:{}});
 
+  // Store ELO changes per match
+  const matchEloChanges = [];
+
   matches.forEach(m => {
     const t1=[m.t1p1,m.t1p2].filter(p=>p&&elo[p]!==undefined);
     const t2=[m.t2p1,m.t2p2].filter(p=>p&&elo[p]!==undefined);
-    if (!t1.length||!t2.length) return;
+    if (!t1.length||!t2.length) { matchEloChanges.push({}); return; }
     const a1=t1.reduce((s,p)=>s+elo[p],0)/t1.length;
     const a2=t2.reduce((s,p)=>s+elo[p],0)/t2.length;
     const e1=1/(1+Math.pow(10,(a2-a1)/400)), e2=1-e1;
@@ -317,9 +320,24 @@ function computeAll(matches) {
     const sc1=(w1?1:0)+(m.sets1-m.sets2)*SB/(ts*K)+(m.pts1-m.pts2)*PB/K;
     const sc2=(w2?1:0)+(m.sets2-m.sets1)*SB/(ts*K)+(m.pts2-m.pts1)*PB/K;
     const n=(sc1+sc2)||1;
-    t1.forEach(p=>{elo[p]=Math.round(elo[p]+K*(sc1/n-e1));});
-    t2.forEach(p=>{elo[p]=Math.round(elo[p]+K*(sc2/n-e2));});
-    if(m.mvp&&elo[m.mvp]!==undefined) elo[m.mvp]+=8;
+
+    // Track changes before applying
+    const changes = {};
+    t1.forEach(p=>{
+      const delta=Math.round(K*(sc1/n-e1));
+      changes[p]=delta;
+      elo[p]=elo[p]+delta;
+    });
+    t2.forEach(p=>{
+      const delta=Math.round(K*(sc2/n-e2));
+      changes[p]=delta;
+      elo[p]=elo[p]+delta;
+    });
+    if(m.mvp&&elo[m.mvp]!==undefined){
+      changes[m.mvp]=(changes[m.mvp]||0)+8;
+      elo[m.mvp]+=8;
+    }
+    matchEloChanges.push(changes);
 
     const proc=(team,sw,sa,pw,pa,won)=>{
       team.filter(p=>stats[p]).forEach(p=>{
@@ -335,10 +353,9 @@ function computeAll(matches) {
 
   PLAYERS.forEach(p=>stats[p].elo=elo[p]);
   const withGames = PLAYERS.filter(p=>stats[p].games>0);
-  // Sort: ranked (10+ games) by ELO first, then provisional by ELO
   const ranked = withGames.filter(p=>stats[p].games>=PROVISIONAL_THRESHOLD).sort((a,b)=>stats[b].elo-stats[a].elo);
   const provisional = withGames.filter(p=>stats[p].games<PROVISIONAL_THRESHOLD).sort((a,b)=>stats[b].elo-stats[a].elo);
-  return {stats, ranked, provisional, sorted:[...ranked,...provisional]};
+  return {stats, ranked, provisional, sorted:[...ranked,...provisional], matchEloChanges};
 }
 
 // ── State ─────────────────────────────────────────────────
@@ -410,20 +427,36 @@ function renderMatches() {
     wrap.innerHTML='<div class="empty"><div class="empty-icon">🎾</div><div class="empty-text">No matches yet.</div></div>';
     return;
   }
-  wrap.innerHTML=[...allMatches].reverse().map(m=>{
+  // Reverse both matches and their corresponding ELO changes
+  const reversed = [...allMatches].map((m,i)=>({m, changes:G.matchEloChanges[i]||{}})).reverse();
+  wrap.innerHTML=reversed.map(({m, changes})=>{
     const w1=m.winner==='T1', w2=m.winner==='T2';
-    const t1=[m.t1p1,m.t1p2].filter(Boolean).join(' & ');
-    const t2=[m.t2p1,m.t2p2].filter(Boolean).join(' & ');
+    const players=[m.t1p1,m.t1p2,m.t2p1,m.t2p2].filter(Boolean).filter(p=>p!=='Random');
+    const eloRows=players.map(p=>{
+      const delta=changes[p];
+      if(delta===undefined) return '';
+      const sign=delta>=0?'+':'';
+      const color=delta>0?'var(--green)':delta<0?'var(--red)':'var(--muted)';
+      const mvpBonus = m.mvp===p ? ' ⭐' : '';
+      return `<div style="display:flex;justify-content:space-between;align-items:center;padding:3px 0;border-bottom:1px solid var(--border)">
+        <span style="display:flex;align-items:center;gap:6px">
+          <span style="width:8px;height:8px;border-radius:50%;background:${col(p)};display:inline-block;flex-shrink:0"></span>
+          <span style="font-size:12px;color:var(--text)">${p}${mvpBonus}</span>
+        </span>
+        <span style="font-size:13px;font-weight:700;font-family:'Bebas Neue',sans-serif;color:${color};letter-spacing:0.5px">${sign}${delta}</span>
+      </div>`;
+    }).join('');
     return `<div class="match-card">
       <div class="match-meta"><div class="match-date">${m.date||''}</div>${m.mvp?`<div class="mvp-pill">⭐ ${m.mvp}</div>`:''}</div>
       <div class="match-teams">
-        <div class="match-team ${w1?'winner':'loser'}">${t1}</div>
+        <div class="match-team ${w1?'winner':'loser'}">${[m.t1p1,m.t1p2].filter(Boolean).join(' & ')}</div>
         <div class="match-vs">VS</div>
-        <div class="match-team ${w2?'winner':'loser'}" style="text-align:right">${t2}</div>
+        <div class="match-team ${w2?'winner':'loser'}" style="text-align:right">${[m.t2p1,m.t2p2].filter(Boolean).join(' & ')}</div>
       </div>
-      <div class="match-footer">
+      <div class="match-footer" style="margin-bottom:${eloRows?'8px':'0'}">
         <div class="match-score">${m.sets1} – ${m.sets2} <span>(${m.pts1}–${m.pts2} pts)</span></div>
       </div>
+      ${eloRows?`<div style="border-top:1px solid var(--border);padding-top:8px">${eloRows}</div>`:''}
     </div>`;
   }).join('');
 }
